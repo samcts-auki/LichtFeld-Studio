@@ -312,6 +312,7 @@ namespace lfs::core {
 
             // Depth supervision
             bool use_depth_loss = false;         // Use dataset depth maps when available
+            bool use_affinegs_loss = false;      // Use per-pixel AffineGS spatial affine depth targets
             float depth_loss_weight = 2.0f;      // Depth supervision weight (decays over training)
             std::string depth_loss_mode = "ssi"; // ssi (auto prior), ssi-disparity, or ssi-depth
             bool depth_auto_generate = true;     // Generate missing/mismatched maps from images/ with MoGe-2
@@ -747,7 +748,8 @@ namespace lfs::core {
 
         enum class PreprocessOutputMode { Depth,
                                           Normals,
-                                          Both };
+                                          Both,
+                                          Disparity };
 
         // Native in-tree MoGe-2 is the only runtime. The CLI still accepts
         // --inference-backend native (and auto as an alias).
@@ -770,6 +772,7 @@ namespace lfs::core {
             std::vector<std::filesystem::path> image_paths; // Empty = scan images_folder
             std::string depth_folder = "depth";
             std::string normals_folder = "normals";
+            std::string disparity_folder = "disparity";
         };
 
         // Modern C++23 functions returning expected values

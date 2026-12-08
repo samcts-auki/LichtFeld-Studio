@@ -979,6 +979,11 @@ namespace lfs::training {
         std::array<float, 9> normal_prior_world_rotation_{1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f};
         std::unordered_map<int, lfs::training::kernels::DepthAnchor> depth_anchors_;
         bool depth_anchor_fit_attempted_ = false;
+        struct AffineGSPrior {
+            int width = 0, height = 0;
+            std::vector<float> disparity;
+        };
+        std::unordered_map<std::filesystem::path, AffineGSPrior> affinegs_priors_;
         lfs::training::kernels::DepthPriorType resolved_depth_prior_ =
             lfs::training::kernels::DepthPriorType::Auto;
 

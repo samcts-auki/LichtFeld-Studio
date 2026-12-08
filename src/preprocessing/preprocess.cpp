@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 
 #include "preprocessing/preprocess.hpp"
+#include "preprocessing/disparity_output.hpp"
+#include "preprocessing/moge_disparity.hpp"
 #include "core/native_fs.hpp"
 #include "preprocessing/lens_priors.hpp"
 
@@ -883,6 +885,10 @@ namespace {
                mode == lfs::core::param::PreprocessOutputMode::Both;
     }
 
+    bool needs_disparity(lfs::core::param::PreprocessOutputMode mode) {
+        return mode == lfs::core::param::PreprocessOutputMode::Disparity;
+    }
+
     bool needs_normals(lfs::core::param::PreprocessOutputMode mode) {
         return mode == lfs::core::param::PreprocessOutputMode::Normals ||
                mode == lfs::core::param::PreprocessOutputMode::Both;
@@ -969,8 +975,10 @@ namespace {
         fs::path image_path;
         fs::path depth_path;
         fs::path normals_path;
+        fs::path disparity_path;
         bool write_depth = false;
         bool write_normals = false;
+        bool write_disparity = false;
     };
 
     struct PreprocessPlan {
@@ -1009,15 +1017,19 @@ namespace {
     // Images whose camera is not a pinhole: a monocular estimator assumes one, so these are estimated on
     // pinhole faces of the lens instead. A bare image folder has no cameras and maps to nothing.
     std::unordered_map<std::string, LensSource> load_lens_sources(
-        const lfs::core::param::PreprocessParameters& params) {
+        const lfs::core::param::PreprocessParameters& params,
+        const std::unordered_set<std::string>* disparity_images = nullptr) {
         std::unordered_map<std::string, LensSource> lenses;
         try {
             auto loader = lfs::io::Loader::create();
             lfs::io::LoadOptions options;
             options.images_folder = params.images_folder;
             auto result = loader->load(params.dataset_path, options);
-            if (!result)
+            if (!result) {
+                if (disparity_images && loader->canLoad(params.dataset_path))
+                    throw std::runtime_error("Cannot verify camera-Z disparity for dataset: " + result.error().format());
                 return lenses;
+            }
             const auto* scene = std::get_if<lfs::io::LoadedScene>(&result->data);
             if (!scene)
                 return lenses;
@@ -1025,6 +1037,12 @@ namespace {
                 if (!cam)
                     continue;
                 const auto model = cam->camera_model_type();
+                if (disparity_images) {
+                    const auto image = lens_key(cam->image_path());
+                    if (disparity_images->contains(image))
+                        lfs::preprocessing::require_disparity_camera_z(model, image);
+                    continue;
+                }
                 if (model == lfs::core::CameraModelType::PINHOLE || model == lfs::core::CameraModelType::ORTHO)
                     continue;
                 lenses.emplace(lens_key(cam->image_path()),
@@ -1039,6 +1057,7 @@ namespace {
                                });
             }
         } catch (const std::exception& e) {
+            if (disparity_images) throw;
             LOG_WARN("Lens cameras unavailable ({}); estimating on the raw images", e.what());
         }
         return lenses;
@@ -1146,16 +1165,43 @@ namespace {
                                          path_to_string(plan.images_dir));
         }
 
+        std::vector<fs::path> disparity_paths;
+        if (needs_disparity(params.mode)) {
+            const fs::path folder(params.disparity_folder);
+            if (folder.empty() || folder.has_root_path() || std::find(folder.begin(), folder.end(), fs::path("..")) != folder.end())
+                throw std::runtime_error("Disparity folder must be dataset-relative without '..'");
+            std::unordered_map<std::string, fs::path> destinations;
+            for (const auto& image : plan.images) {
+                const auto dst = output_path_for({}, params.disparity_folder, image, plan.images_dir).lexically_normal();
+                lfs::preprocessing::detail::validate_disparity_relative(dst);
+                auto key = path_to_string(dst);
+#ifdef _WIN32
+                key = lower_copy(std::move(key));
+#endif
+                const auto [it, unique] = destinations.emplace(std::move(key), image);
+                if (!unique)
+                    throw std::runtime_error("Disparity output collision at " + path_to_string(dst) + ": " +
+                                             path_to_string(it->second) + " and " + path_to_string(image));
+                disparity_paths.push_back(dst);
+            }
+        }
+
         plan.jobs.reserve(plan.images.size());
-        for (const auto& image_path : plan.images) {
+        for (size_t i = 0; i < plan.images.size(); ++i) {
+            const auto& image_path = plan.images[i];
             PreprocessJob job{
                 .image_path = image_path,
                 .depth_path = output_path_for(plan.dataset_root, params.depth_folder, image_path, plan.images_dir),
                 .normals_path = output_path_for(plan.dataset_root, params.normals_folder, image_path, plan.images_dir),
+                .disparity_path = disparity_paths.empty() ? fs::path{} : disparity_paths[i],
             };
             job.write_depth = should_write_output(needs_depth(params.mode), params.overwrite, job.depth_path);
             job.write_normals = should_write_output(needs_normals(params.mode), params.overwrite, job.normals_path);
-            if (job.write_depth || job.write_normals)
+            if (needs_disparity(params.mode)) {
+                const bool exists = lfs::preprocessing::detail::disparity_exists(plan.dataset_root, job.disparity_path);
+                job.write_disparity = params.overwrite || !exists;
+            }
+            if (job.write_depth || job.write_normals || job.write_disparity)
                 plan.jobs.push_back(std::move(job));
         }
         plan.skipped = plan.images.size() - plan.jobs.size();
@@ -1195,7 +1241,8 @@ namespace {
             return native_session.run(image, num_tokens);
         };
 
-        const auto lenses = load_lens_sources(params);
+        const auto lenses = needs_disparity(params.mode) ? std::unordered_map<std::string, LensSource>{}
+                                                         : load_lens_sources(params);
         if (!lenses.empty())
             LOG_INFO("Depth/normal estimation: {} images with a non-pinhole lens are estimated on pinhole faces",
                      lenses.size());
@@ -1277,14 +1324,33 @@ namespace {
             write_slots.acquire();
             writes.push_back(std::async(
                 std::launch::async,
-                [&job, &params, &write_slots, outputs,
+                [&job, &params, &plan, &write_slots, outputs,
                  width = loaded.original.width, height = loaded.original.height] {
                     struct SlotRelease {
                         std::counting_semaphore<kMaxPendingWrites>& slots;
                         ~SlotRelease() { slots.release(); }
                     } release{write_slots};
 
+                    const auto write_disparity = [&](const auto& pixels) {
+                        lfs::preprocessing::detail::publish_disparity(plan.dataset_root, job.disparity_path,
+                            params.overwrite, [&](const fs::path& fresh_file) {
+                                if (!lfs::core::save_png(fresh_file, pixels.data(), width, height, 1,
+                                                         params.bit_depth, params.png_compression))
+                                    throw std::runtime_error("Failed to encode disparity: " + path_to_string(job.disparity_path));
+                            });
+                    };
+                    std::vector<float> z;
+                    if (job.write_disparity) {
+                        z.resize(outputs->mask.values.size());
+                        for (std::size_t i = 0; i < z.size(); ++i)
+                            z[i] = outputs->points.xyz_hwc[i * 3 + 2];
+                    }
                     if (params.bit_depth == 16) {
+                        if (job.write_disparity) {
+                            const auto disparity = lfs::preprocessing::build_disparity_png<uint16_t>(
+                                z, outputs->mask.values, outputs->points.width, outputs->points.height, width, height);
+                            write_disparity(disparity);
+                        }
                         if (job.write_depth) {
                             const auto depth = build_depth_png<uint16_t>(outputs->mask, outputs->points, width, height);
                             write_png(job.depth_path, width, height, 1, depth, params.png_compression);
@@ -1294,6 +1360,11 @@ namespace {
                             write_png(job.normals_path, width, height, 3, normals, params.png_compression);
                         }
                     } else {
+                        if (job.write_disparity) {
+                            const auto disparity = lfs::preprocessing::build_disparity_png<uint8_t>(
+                                z, outputs->mask.values, outputs->points.width, outputs->points.height, width, height);
+                            write_disparity(disparity);
+                        }
                         if (job.write_depth) {
                             const auto depth = build_depth_png<uint8_t>(outputs->mask, outputs->points, width, height);
                             write_png(job.depth_path, width, height, 1, depth, params.png_compression);
@@ -1340,6 +1411,12 @@ namespace {
                 if (!progress)
                     std::cout << "Done. processed=0 skipped=" << plan.skipped << "\n";
                 return result;
+            }
+
+            if (needs_disparity(params.mode)) {
+                std::unordered_set<std::string> pending;
+                for (const auto& job : plan.jobs) pending.insert(lens_key(job.image_path));
+                load_lens_sources(params, &pending);
             }
 
             fs::path model_path = params.model_path;

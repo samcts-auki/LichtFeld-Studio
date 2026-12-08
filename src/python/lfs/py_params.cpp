@@ -1295,6 +1295,11 @@ namespace lfs::python {
                 [](PyOptimizationParams&, bool v) { modify_params([v](auto& p) { p.use_depth_loss = v; }); },
                 "Load depth maps and use depth-map supervision during training")
             .def_prop_rw(
+                "use_affinegs_loss",
+                [](PyOptimizationParams& self) { return self.params().use_affinegs_loss; },
+                [](PyOptimizationParams&, bool v) { modify_params([v](auto& p) { p.use_affinegs_loss = v; }); },
+                "Use experimental per-pixel AffineGS spatial depth supervision")
+            .def_prop_rw(
                 "depth_loss_weight",
                 [](PyOptimizationParams& self) { return self.params().depth_loss_weight; },
                 [](PyOptimizationParams& self, float v) { self.set("depth_loss_weight", nb::cast(v)); },

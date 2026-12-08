@@ -88,6 +88,10 @@ target_link_libraries(lichtfeld_sdl_coordinate_tests PRIVATE
 add_test(NAME lichtfeld.sdl_coordinates COMMAND lichtfeld_sdl_coordinate_tests)
 set_tests_properties(lichtfeld.sdl_coordinates PROPERTIES LABELS "fast;cpu;input" TIMEOUT 30)
 
+add_executable(lichtfeld_affinegs_raster_tests test_affinegs_raster_inputs.cpp)
+target_compile_features(lichtfeld_affinegs_raster_tests PRIVATE cxx_std_23)
+add_test(NAME lichtfeld.affinegs_raster COMMAND lichtfeld_affinegs_raster_tests)
+
 # Save-path policy and the production native-dialog adapter, without opening an OS picker.
 add_executable(lichtfeld_file_dialog_tests test_file_dialog_path.cpp)
 target_compile_features(lichtfeld_file_dialog_tests PRIVATE cxx_std_23)
@@ -607,6 +611,8 @@ set(TEST_FILES
     test_blob_seeding.cpp
     test_rendered_structure.cpp
     test_gradient_residual.cpp
+    test_affine_field.cpp
+    test_affinegs_objective.cpp
     test_fused_reg_loss.cpp
     test_fused_bg_blend.cpp
     test_photometric_hygiene.cpp
@@ -871,6 +877,7 @@ set(TEST_FILES
     test_nn_ops.cpp
     test_weight_file_paths.cpp
     test_moge2.cpp
+    test_moge_disparity.cpp
     test_lpips.cpp
     test_ppisp_controller.cpp
     test_ppisp_regularization.cpp

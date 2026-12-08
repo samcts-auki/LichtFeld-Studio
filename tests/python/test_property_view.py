@@ -555,6 +555,7 @@ EXPECTED_CHECKBOX_ROWS = {
         "training_params.use_depth_loss",
         "training.tooltip.use_depth_loss",
     ),
+    "use_affinegs_loss": ("", ""),
     "depth_auto_generate": (
         "training_params.depth_auto_generate",
         "training.tooltip.depth_auto_generate",
@@ -717,17 +718,24 @@ EXPECTED_RENDERED_PROP_IDS = (
 ) - set(property_view.BESPOKE_OR_HIDDEN)
 
 
+def test_affinegs_control_is_visible_with_depth_supervision():
+    assert "use_affinegs_loss" in property_view.BOOL_PROPS
+    depth_run = next(run for run in property_view.BASIC_RUNS if run.id == "basic_depth_weight")
+    assert "use_affinegs_loss" in depth_run.prop_ids
+    assert depth_run.visibility_condition_id == "dep_depth_loss"
+
+
 def test_full_migration_inventory_and_schema_are_exact(lf):
     assert property_view.NUMBER_PROPS == tuple(EXPECTED_NUMBER_ROWS)
     assert property_view.BOOL_PROPS == tuple(EXPECTED_CHECKBOX_ROWS)
     assert property_view.SELECT_PROPS == tuple(EXPECTED_SELECT_ROWS)
-    assert len(property_view.MIGRATED_PROP_IDS) == 82
-    assert len(set(property_view.MIGRATED_PROP_IDS)) == 82
+    assert len(property_view.MIGRATED_PROP_IDS) == 83
+    assert len(set(property_view.MIGRATED_PROP_IDS)) == 83
 
     group_info = lf.ui.property_group_info("optimization")
     resolved_runs = property_view.resolve_runs(group_info)
     rendered = tuple(prop for run in resolved_runs for prop in run.prop_ids)
-    assert len(EXPECTED_RENDERED_PROP_IDS) == 112
+    assert len(EXPECTED_RENDERED_PROP_IDS) == 113
     assert len(rendered) == len(set(rendered)) == len(EXPECTED_RENDERED_PROP_IDS)
     assert set(rendered) == EXPECTED_RENDERED_PROP_IDS
 

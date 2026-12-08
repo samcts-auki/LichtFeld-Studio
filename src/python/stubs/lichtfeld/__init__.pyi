@@ -2555,6 +2555,13 @@ class OptimizationParams:
     def use_depth_loss(self, arg: bool, /) -> None: ...
 
     @property
+    def use_affinegs_loss(self) -> bool:
+        """Use experimental per-pixel AffineGS spatial depth supervision"""
+
+    @use_affinegs_loss.setter
+    def use_affinegs_loss(self, arg: bool, /) -> None: ...
+
+    @property
     def depth_loss_weight(self) -> float:
         """Weight for depth-map supervision"""
 

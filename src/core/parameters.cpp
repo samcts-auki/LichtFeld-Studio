@@ -1042,6 +1042,18 @@ namespace lfs::core {
                 return "PPISP sidecar freeze requires PPISP enabled";
             if (depth_loss_mode != "ssi" && depth_loss_mode != "ssi-disparity" && depth_loss_mode != "ssi-depth")
                 return "depth_loss_mode must be 'ssi', 'ssi-disparity', or 'ssi-depth'";
+            if (use_affinegs_loss) {
+                if (!use_depth_loss)
+                    return "use_affinegs_loss requires use_depth_loss";
+                if (depth_loss_weight <= 0.0f)
+                    return "use_affinegs_loss requires a positive depth_loss_weight";
+                if (depth_loss_mode != "ssi-disparity")
+                    return "use_affinegs_loss requires depth_loss_mode='ssi-disparity'";
+                if (depth_auto_generate)
+                    return "use_affinegs_loss requires depth_auto_generate=false and precomputed disparity maps";
+                if (gut || undistort || mip_filter || ppisp_use_controller || enable_sparsity || mask_mode != MaskMode::None)
+                    return "use_affinegs_loss requires unmasked FastGS pinhole frames without mip filtering, undistortion, controller phases or POPSpa";
+            }
             if (normal_loss_space != NormalLossSpace::Auto &&
                 normal_loss_space != NormalLossSpace::CameraOpenCV &&
                 normal_loss_space != NormalLossSpace::CameraOpenGL &&

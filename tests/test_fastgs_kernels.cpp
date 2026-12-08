@@ -15,6 +15,7 @@
 #include "rasterization/fastgs/rasterization/include/backward.h"
 #include "rasterization/fastgs/rasterization/include/forward.h"
 #include "rasterization/fastgs/utils/utils.h"
+#include "training/kernels/affinegs_raster_inputs.hpp"
 #include "training/kernels/normal_consistency_loss.hpp"
 #include "training/kernels/normal_loss.hpp"
 #include "training/optimizer/adam_optimizer.hpp"
@@ -2818,6 +2819,43 @@ TEST(NormalLossRegression, DepthConsistencyAndPriorDepthAutograd) {
             if (!prior)
                 EXPECT_LT(normal_regression_error(gn, n.grad()), 2e-8);
         }
+}
+
+TEST(AffineGSIntegration, ObjectiveAloneReachesFastGSGeometry) {
+    if (!torch::cuda::is_available()) GTEST_SKIP() << "CUDA not available";
+    constexpr int w = 7, h = 5;
+    Camera camera(Tensor::eye(3, Device::CUDA), Tensor::zeros({3}, Device::CUDA),
+                  6.f, 5.f, 3.25f, 2.75f, Tensor(), Tensor(), CameraModelType::PINHOLE,
+                  "affinegs", "", std::filesystem::path{}, w, h, 0);
+    NormalChannelScene scene;
+    scene.means_data = {-.2f, .1f, 1.8f, .32f, -.24f, 2.5f};
+    scene.scaling_data = {-.2f, -.1f, -1.5f, -.4f, -.3f, -1.3f};
+    auto splat = scene.make_splat({.96f, .15f, -.2f, .05f, .93f, -.25f, .15f, .11f});
+    auto bg = Tensor::zeros({3}, Device::CUDA);
+    auto f = fast_rasterize_forward(camera, splat, bg, 0, 0, 0, 0, false, {}, true, true);
+    ASSERT_TRUE(f.has_value());
+    const auto& img = f->first;
+    std::vector<float> prior(w * h);
+    for (int i = 0; i < w * h; ++i) prior[i] = float((7 * i) % 13) / 12.f;
+    const auto& ctx = f->second;
+    const auto term = lfs::training::kernels::affinegs_fastgs_loss(
+        img.depth.to_vector(), img.alpha.to_vector(), img.normal.to_vector(), prior,
+        w, h, ctx.focal_x, ctx.focal_y, ctx.center_x, ctx.center_y);
+    ASSERT_GT(term.loss, 0.f);
+    AdamConfig cfg{.lr = .001f, .beta1 = .9, .beta2 = .999, .eps = 1e-15};
+    AdamOptimizer opt(splat, cfg);
+    opt.allocate_gradients();
+    opt.zero_grad(0);
+    fast_rasterize_backward(f->second, Tensor::zeros_like(img.image), splat, opt,
+                            Tensor::from_vector(term.grad.alpha, {h, w}, Device::CUDA), {},
+                            DensificationType::None, 1, {},
+                            Tensor::from_vector(term.grad.depth, {h, w}, Device::CUDA),
+                            Tensor::from_vector(term.grad.normal, {3, h, w}, Device::CUDA));
+    for (auto type : {ParamType::Means, ParamType::Rotation, ParamType::Scaling, ParamType::Opacity}) {
+        const auto g = recovered_fused_grad(opt, type).to_vector();
+        EXPECT_TRUE(std::all_of(g.begin(), g.end(), [](float x) { return std::isfinite(x); }));
+        EXPECT_TRUE(std::any_of(g.begin(), g.end(), [](float x) { return std::abs(x) > 1e-8f; }));
+    }
 }
 
 // Guards fused normal-channel gradients for means, scales, rotations, and opacity using finite differences.

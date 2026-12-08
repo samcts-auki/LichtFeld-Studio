@@ -65,6 +65,7 @@
 #include "strategies/strategy_factory.hpp"
 #include "strategies/strategy_utils.hpp"
 #include "training/kernels/camera_loss_heatmap.cuh"
+#include "training/kernels/affinegs_raster_inputs.hpp"
 #include "training/kernels/depth_loss.hpp"
 #include "training/kernels/grad_alpha.hpp"
 #include "training/kernels/mask_preprocess.hpp"
@@ -6349,6 +6350,11 @@ namespace lfs::training {
                     update_gaussians_this_iter;
 
                 bool fastgs_strategy_hooks_at_start = false;
+                if (step_params.use_affinegs_loss &&
+                    (!run_fastgs_gaussian_backward || in_controller_phase || in_popspa ||
+                     cam->camera_model_type() != core::CameraModelType::PINHOLE || cam->is_undistort_prepared())) {
+                    throw std::invalid_argument("AffineGS requires unfrozen FastGS pinhole geometry in the original image domain");
+                }
                 const bool refining_this_step =
                     update_gaussians_this_iter && strategy_ && strategy_->is_refining(iter);
                 const bool morton_due = update_gaussians_this_iter && morton_reorder_due(iter);
@@ -6687,8 +6693,7 @@ namespace lfs::training {
                                         (normal_supervision_started && (step_params.normal_loss_weight > 0.f ||
                                                                         step_params.normal_consistency_weight > 0.f))
                                             ? GsplatRenderMode::RGB_D_N
-                                        : ((step_params.use_depth_loss && step_params.depth_loss_weight > 0.f) ||
-                                           roi_surface_weights)
+                                        : (training_depth_priors_enabled(step_params) || roi_surface_weights)
                                             ? GsplatRenderMode::RGB_D
                                             : GsplatRenderMode::RGB,
                                         true, bg_tile);
@@ -6737,6 +6742,7 @@ namespace lfs::training {
                             }
                         } else {
                             const bool render_normal =
+                                step_params.use_affinegs_loss ||
                                 normal_supervision_started &&
                                 ((step_params.normal_loss_weight > 0.0f &&
                                   normal_prior_usable_ &&
@@ -6744,8 +6750,7 @@ namespace lfs::training {
                                  step_params.normal_consistency_weight > 0.0f);
                             const bool render_depth =
                                 render_normal || roi_surface_weights ||
-                                (step_params.use_depth_loss &&
-                                 step_params.depth_loss_weight > 0.0f);
+                                training_depth_priors_enabled(step_params);
                             const MutationStamp forward_stamp{
                                 static_cast<std::uint64_t>(iter), mutation_epoch_,
                                 StepPhase::Forward, fastgs_strategy_hooks_at_start};
@@ -7286,8 +7291,7 @@ namespace lfs::training {
                         }
 
                         if ((run_fastgs_gaussian_backward || run_gut_gaussian_backward) &&
-                            step_params.use_depth_loss &&
-                            step_params.depth_loss_weight > 0.0f &&
+                            !step_params.use_affinegs_loss && training_depth_priors_enabled(step_params) &&
                             output.depth.is_valid() &&
                             output.depth.numel() > 0 &&
                             output.alpha.is_valid() &&
@@ -7704,6 +7708,46 @@ namespace lfs::training {
                         }
 
                         merge_depth_grad_buffers();
+
+                        if (step_params.use_affinegs_loss) {
+                            const int w = output.width, h = output.height;
+                            if (!fast_ctx || w != cam->image_width() || h != cam->image_height() ||
+                                w <= 0 || h <= 0 || fast_ctx->tile_x_offset || fast_ctx->tile_y_offset)
+                                throw std::invalid_argument("AffineGS requires a full-frame FastGS render");
+                            const core::TensorShape hw{size_t(h), size_t(w)};
+                            const core::TensorShape chw{3, size_t(h), size_t(w)};
+                            const core::TensorShape one_hw{1, size_t(h), size_t(w)};
+                            if (!output.depth.is_valid() || output.depth.shape() != one_hw ||
+                                !output.alpha.is_valid() || output.alpha.shape() != one_hw ||
+                                !output.normal.is_valid() || output.normal.shape() != chw)
+                                throw std::runtime_error("AffineGS missing FastGS depth, alpha or CHW normals");
+
+                            const auto path = kernels::affinegs_prior_path(params_.dataset.data_path, core::utf8_to_path(cam->image_name()));
+                            auto& prior = affinegs_priors_[path];
+                            if (prior.width != w || prior.height != h) {
+                                auto [raw, sw, sh, channels] = core::load_image_float(path);
+                                std::unique_ptr<float, decltype(&core::free_image_float)> owner(raw, core::free_image_float);
+                                if (!raw || channels != 1 || ((sw != w || sh != h) &&
+                                    (sw != cam->camera_width() || sh != cam->camera_height())))
+                                    throw std::runtime_error("AffineGS requires a matching grayscale disparity PNG: " + core::path_to_utf8(path));
+                                std::vector<float> pixels(raw, raw + size_t(sw) * sh);
+                                kernels::affinegs_normalize_png(pixels);
+                                prior = {w, h, kernels::affinegs_sample_prior(std::move(pixels), sw, sh, w, h)};
+                            }
+                            // Use the actual projection saved by forward (including image scaling).
+                            const auto native = kernels::affinegs_fastgs_loss(
+                                output.depth.to_vector(), output.alpha.to_vector(), output.normal.to_vector(), prior.disparity,
+                                w, h, fast_ctx->focal_x, fast_ctx->focal_y, fast_ctx->center_x, fast_ctx->center_y);
+                            const auto add_gradient = [](core::Tensor& dst, const std::vector<float>& g, const core::TensorShape& shape) {
+                                auto term = core::Tensor::from_vector(g, shape, core::Device::CUDA);
+                                if (dst.is_valid()) dst = dst.reshape(shape) + term;
+                                else dst = std::move(term);
+                            };
+                            add_gradient(tile_grad_depth, native.grad.depth, hw);
+                            add_gradient(tile_grad_alpha, native.grad.alpha, hw);
+                            add_gradient(tile_grad_normal, native.grad.normal, chw);
+                            tile_loss = tile_loss + native.loss;
+                        }
 
                         // 2) Extract error map from workspace's ssim_map
                         if (use_pixel_error_densification) {
@@ -8875,7 +8919,16 @@ namespace lfs::training {
                          params_.optimization.depth_loss_mode);
                 params_.optimization.use_depth_loss = false;
             }
-            aux_pipeline_config.load_depths = training_depth_priors_enabled(params_.optimization);
+            affinegs_priors_.clear();
+            aux_pipeline_config.load_depths = !params_.optimization.use_affinegs_loss && training_depth_priors_enabled(params_.optimization);
+            if (params_.optimization.use_affinegs_loss) {
+                LOG_INFO("AffineGS: FastGS pinhole, disparity/*.png, fixed depth/normal/L1 weights 0.1/0.08/0.4 (no SSI weight or decay)");
+                for (const auto& camera : train_dataset_->get_cameras()) {
+                    const auto path = kernels::affinegs_prior_path(params_.dataset.data_path, core::utf8_to_path(camera->image_name()));
+                    if (!core::native_fs::is_regular_file(path))
+                        throw std::invalid_argument("Missing AffineGS disparity PNG: " + core::path_to_utf8(path));
+                }
+            }
             aux_pipeline_config.load_normals = training_normal_priors_enabled(params_.optimization);
             {
                 // Val cameras need maps too for the eval depth and normal metrics;

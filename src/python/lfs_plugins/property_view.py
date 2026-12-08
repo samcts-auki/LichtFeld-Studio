@@ -97,6 +97,7 @@ BOOL_PROPS = (
     "invert_masks",
     "use_alpha_as_mask",
     "use_depth_loss",
+    "use_affinegs_loss",
     "depth_auto_generate",
     "use_normal_loss",
     "normal_auto_generate",
@@ -189,6 +190,7 @@ BASIC_RUNS = (
     _run(
         "basic_depth_weight",
         "depth_auto_generate",
+        "use_affinegs_loss",
         "depth_loss_weight",
         visibility_condition_id="dep_depth_loss",
     ),

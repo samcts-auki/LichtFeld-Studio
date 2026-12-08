@@ -2612,13 +2612,14 @@ dataset options work as in training; see the Evaluation page of the docs.
         ::args::HelpFlag help(parser, "help", "Display help menu", {'h', "help"});
         ::args::Positional<std::string> input(parser, "dataset", "Dataset root containing the images folder");
         ::args::MapFlag<std::string, param::PreprocessOutputMode> mode(parser, "mode",
-                                                                       "Output mode: depth, normals, both (default: both)",
+                                                                       "Output mode: depth, normals, both (default: both), disparity (raw MoGe Z inverse-depth)",
                                                                        {"mode"},
                                                                        std::unordered_map<std::string, param::PreprocessOutputMode>{
                                                                            {"depth", param::PreprocessOutputMode::Depth},
                                                                            {"normal", param::PreprocessOutputMode::Normals},
                                                                            {"normals", param::PreprocessOutputMode::Normals},
-                                                                           {"both", param::PreprocessOutputMode::Both}});
+                                                                           {"both", param::PreprocessOutputMode::Both},
+                                                                           {"disparity", param::PreprocessOutputMode::Disparity}});
         ::args::ValueFlag<std::string> images(parser, "folder", "Images subfolder (default: images)", {"images"});
         ::args::ValueFlag<std::string> model(parser, "path", "Local ONNX model path; skips default cache download", {"model"});
         ::args::MapFlag<std::string, param::InferenceBackend> backend(

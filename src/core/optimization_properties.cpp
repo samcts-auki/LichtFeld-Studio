@@ -369,6 +369,10 @@ namespace lfs::core::param {
             .locale("training_params.use_depth_loss")
             .tooltip("training.tooltip.use_depth_loss")
             .all_strategies()
+            .bool_prop(&OptimizationParameters::use_affinegs_loss,
+                       "use_affinegs_loss", "AffineGS Spatial Supervision", d.use_affinegs_loss,
+                       "Experimental per-pixel affine disparity-to-depth supervision; requires precomputed disparity maps")
+            .all_strategies()
             .float_prop(&OptimizationParameters::depth_loss_weight,
                         "depth_loss_weight", "Depth Loss Weight", d.depth_loss_weight, 0.0f, 100.0f,
                         "Weight for depth supervision")
